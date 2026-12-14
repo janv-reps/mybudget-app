@@ -67,7 +67,7 @@ nav button[aria-current="true"]{background:var(--ink);color:var(--bg);border-col
 <main id="view"></main>
 </div>
 <script>
-var KEY='budget-app-v1', TABS=[['overview','Overview'],['expenses','Expenses'],['credit','Credit cards'],['earnings','Earnings'],['other','Other cards'],['manage','Manage']];
+var KEY='budget-app-v1', TABS=[['overview','Overview'],['expenses','Expenses'],['credit','Credit cards'],['inst','Installments'],['earnings','Earnings'],['other','Other cards'],['manage','Manage']];
 var money=new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'});
 var $=function(id){return document.getElementById(id)};
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -76,11 +76,11 @@ function today(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()
 function defaults(){return {
  accounts:[{id:'a1',name:'Cash',kind:'cash'},{id:'a2',name:'Bank account',kind:'cash'},{id:'a3',name:'Credit card',kind:'credit'},{id:'a4',name:'E-wallet',kind:'other'}],
  cats:['Food','Transport','Bills','Rent','Shopping','Health','Other'].map(function(n,i){return {id:'e'+i,name:n,type:'expense'}}).concat(['Salary','Side income','Other income'].map(function(n,i){return {id:'i'+i,name:n,type:'earning'}})),
- tx:[],plans:{}}}
+ tx:[],plans:{},inst:[]}}
 var S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){S=null}
-if(!S||!S.tx)S=defaults();if(!S.plans)S.plans={};
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+if(!S||!S.tx)S=defaults();if(!S.plans)S.plans={};if(!S.inst)S.inst=[];
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}syncReminders()}
 var tab='overview', month=today().slice(0,7), form={type:'expense'};
 function acc(id){return S.accounts.find(function(a){return a.id===id})||{name:'?',kind:'cash'}}
 function cat(id){var c=S.cats.find(function(c){return c.id===id});return c?c.name:'Card payment'}
@@ -99,13 +99,60 @@ function renderAlloc(){
  el.innerHTML='<h2 style="margin-top:14px">Auto-allocate</h2>'+L.map(function(l,i){var v=l.mode==='pct'?Math.round(amt*l.value)/100:l.value;return '<div class="row"><input type="checkbox" class="al-on" data-i="'+i+'" checked aria-label="Include"><div class="main"><b>'+esc(lineName(l))+'</b><span>'+(l.mode==='pct'?l.value+'% of the earning':'Fixed amount')+'</span></div><input class="al-amt" data-i="'+i+'" type="number" min="0" step="0.01" value="'+v+'" style="width:110px"></div>'}).join('')+'<div class="row"><div class="main"><b>Left over</b></div><b class="amt" id="al-left"></b></div>';
  updLeft();
 }
+var calc={amount:'',mode:'zero',rate:'',fee:'',term:null},TERMS=[3,6,9,12,15,18,21,24],syncing=false,again=false;
+function oh(v,n){return '<option value="'+v+'">'+esc(n)+'</option>'}
+function fmtD(d){return d.toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'})}
+function dueDate(y,m,d){return new Date(y,m,Math.min(d,new Date(y,m+1,0).getDate()))}
+function planDue(p,k){var s=p.start.split('-');return dueDate(+s[0],+s[1]-1+k,p.dueDay)}
+function owed(a){var all=S.tx.filter(function(t){return t.accountId===a.id});return sum(all.filter(function(t){return t.type==='expense'}))-sum(all.filter(function(t){return t.type==='payment'}))}
+function nextMonth(){var d=new Date(),n=new Date(d.getFullYear(),d.getMonth()+1,1);return n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0')}
+function plan(n){var P=parseFloat(calc.amount)||0,r=parseFloat(calc.rate)||0,f=(parseFloat(calc.fee)||0)/100*P,m;
+ if(calc.mode==='addon')m=(P+P*r/100*n+f)/n;
+ else if(calc.mode==='apr'){var i=r/1200;m=(i>0?P*i/(1-Math.pow(1+i,-n)):P/n)+f/n}
+ else m=(P+f)/n;
+ return {n:n,m:m,total:m*n,extra:m*n-P}}
+function calcRows(){var P=parseFloat(calc.amount)||0;if(!(P>0))return '<div class="empty">Enter the amount to see the monthly payment for each term.</div>';
+ return TERMS.map(function(n){var p=plan(n);return '<div class="row"><div class="main"><b>'+n+' months</b><span>Total '+money.format(p.total)+(p.extra>0.005?' · extra '+money.format(p.extra):' · no extra cost')+'</span></div><div class="amt">'+money.format(p.m)+'/mo</div><button data-pick="'+n+'">Choose</button></div>'}).join('')}
+function refreshCalc(){var r=$('c-res');if(r)r.innerHTML=calcRows();var s=$('i-sum');if(s&&calc.term)s.textContent=calc.term+' months × '+money.format(plan(calc.term).m)}
+function calcInput(el){var m={'c-amt':'amount','c-rate':'rate','c-fee':'fee'}[el.id];if(!m)return;calc[m]=el.value;refreshCalc()}
+function upcoming(withPast){
+ var out=[],n=new Date(),t0=new Date(n.getFullYear(),n.getMonth(),n.getDate());
+ S.accounts.forEach(function(a){if(a.kind!=='credit'||!a.dueDay)return;for(var k=0;k<3;k++){var d=dueDate(t0.getFullYear(),t0.getMonth()+k,a.dueDay);if(d>=t0)out.push({date:d,kind:'card',title:a.name+' bill due',body:owed(a)>0?'Balance owed '+money.format(owed(a)):'Check your statement'})}});
+ S.inst.forEach(function(p){for(var k=p.paid;k<Math.min(p.n,p.paid+3);k++){var d=planDue(p,k);if(withPast||d>=t0)out.push({date:d,kind:'inst',k:k,paid:p.paid,title:(p.desc||'Installment')+' payment due',body:money.format(p.monthly)+' · '+(k+1)+' of '+p.n})}});
+ return out}
+function dueBanner(){
+ var n=new Date(),t0=new Date(n.getFullYear(),n.getMonth(),n.getDate());
+ var rows=upcoming(true).filter(function(it){it.days=Math.round((it.date-t0)/864e5);return it.kind==='card'?(it.days>=0&&it.days<=2):(it.k===it.paid&&it.days<=2)});
+ if(!rows.length)return '';
+ return '<div class="panel" style="border-color:var(--out)"><h2>Due soon</h2>'+rows.map(function(it){var l=it.days<0?'overdue by '+(-it.days)+(it.days===-1?' day':' days'):it.days===0?'due today':it.days===1?'due tomorrow':'due in 2 days';return '<div class="row"><div class="main"><b>'+esc(it.title)+'</b><span>'+esc(it.body)+'</span></div><div class="amt out">'+l+'</div></div>'}).join('')+'</div>'}
+function instView(){
+ var cards=S.accounts.filter(function(a){return a.kind==='credit'}),froms=S.accounts.filter(function(a){return a.kind!=='credit'});
+ var sel=function(v){return calc.mode===v?' selected':''};
+ var h='<div class="panel"><h2>Installment calculator</h2><div class="form"><label>Amount to bill<input id="c-amt" type="number" min="0" step="0.01" inputmode="decimal" value="'+esc(calc.amount)+'"></label><label>Interest<select id="c-mode"><option value="zero"'+sel('zero')+'>0% installment</option><option value="addon"'+sel('addon')+'>Add-on % per month</option><option value="apr"'+sel('apr')+'>Yearly % (reducing balance)</option></select></label><label id="c-rate-l" class="'+(calc.mode==='zero'?'hide':'')+'">Rate %<input id="c-rate" type="number" min="0" step="0.01" value="'+esc(calc.rate)+'"></label><label>Processing fee %<input id="c-fee" type="number" min="0" step="0.01" value="'+esc(calc.fee)+'"></label></div><div id="c-res" style="margin-top:10px">'+calcRows()+'</div></div>';
+ if(calc.term&&parseFloat(calc.amount)>0){
+  h+='<div class="panel"><h2>Start this plan</h2><p class="empty" id="i-sum">'+calc.term+' months × '+money.format(plan(calc.term).m)+'</p>'+(cards.length?'<div class="form"><label>What is it for<input id="i-desc" placeholder="e.g. Laptop"></label><label>Card<select id="i-card">'+cards.map(function(a){return oh(a.id,a.name)}).join('')+'</select></label><label>Paid from<select id="i-from">'+froms.map(function(a){return oh(a.id,a.name)}).join('')+'</select></label><label>Due day of month<input id="i-day" type="number" min="1" max="31" value="'+(cards[0].dueDay||'')+'"></label><label>First due month<input id="i-start" type="month" value="'+nextMonth()+'"></label><button class="primary" data-startplan="1">Start plan</button></div><div class="empty" id="i-err" role="alert"></div>':'<div class="empty">Add a credit card in Manage first.</div>')+'</div>'}
+ h+='<div class="panel"><h2>My installments</h2>'+(S.inst.length?S.inst.map(function(p){var left=p.n-p.paid;return '<div class="row"><div class="main"><b>'+esc(p.desc||'Installment')+'</b><span>'+esc(acc(p.cardId).name)+' · '+p.paid+' of '+p.n+' paid · '+(left>0?'next due '+fmtD(planDue(p,p.paid))+' · '+money.format(p.monthly*left)+' left':'Completed')+'</span></div><div class="amt">'+money.format(p.monthly)+'</div>'+(left>0?'<button data-ipaid="'+p.id+'">Mark paid</button>':'')+'<button class="x" data-irm="'+p.id+'" aria-label="Remove plan">✕</button></div>'}).join(''):'<div class="empty">No installments yet. Choose a term above to start one.</div>')+'</div>';
+ return h}
+function reminderPanel(){
+ var cards=S.accounts.filter(function(a){return a.kind==='credit'});
+ return '<div class="panel"><h2>Due dates and reminders</h2><p class="empty">Set the day of the month each card bill is due. You get a reminder 2 days before, at 9:00 AM, for card bills and installments.</p>'+(cards.length?cards.map(function(a){return '<div class="row"><div class="main">'+esc(a.name)+'</div><label style="font-size:13px;color:var(--mute)">Due day <input class="due-in" data-acc="'+a.id+'" type="number" min="1" max="31" value="'+(a.dueDay||'')+'" style="width:70px"></label></div>'}).join(''):'<div class="empty">Add a credit card above first.</div>')+'<div class="add"><button class="primary" data-remind="1">'+(S.remind?'Reminders are on · refresh':'Turn on reminders')+'</button></div><p class="empty" id="rm-msg"></p></div>'}
+function nativeLN(){return window.Capacitor&&typeof Capacitor.isNativePlatform==='function'&&Capacitor.isNativePlatform()&&Capacitor.Plugins&&Capacitor.Plugins.LocalNotifications}
+function syncReminders(){
+ var LN=nativeLN();if(!LN||!S.remind)return;
+ if(syncing){again=true;return}
+ syncing=true;
+ LN.getPending().then(function(r){var ns=(r&&r.notifications)||[];return ns.length?LN.cancel({notifications:ns.map(function(n){return {id:n.id}})}):0}).then(function(){
+  var id=1,now=new Date(),list=[];
+  upcoming(false).forEach(function(it){var at=new Date(it.date.getFullYear(),it.date.getMonth(),it.date.getDate()-2,9,0,0);if(at<=now)return;list.push({id:id++,title:it.title,body:'Due '+fmtD(it.date)+' · '+it.body,schedule:{at:at,allowWhileIdle:true}})});
+  return list.length?LN.schedule({notifications:list}):0
+ }).catch(function(){}).then(function(){syncing=false;if(again){again=false;syncReminders()}})}
 function planPanel(){
  var ec=S.cats.filter(function(c){return c.type==='earning'});
  var opt=function(v,n){return '<option value="'+v+'">'+esc(n)+'</option>'};
  var tgt='<optgroup label="Expense category">'+S.cats.filter(function(c){return c.type==='expense'}).map(function(c){return opt('cat:'+c.id,c.name)}).join('')+'</optgroup><optgroup label="Pay credit card">'+S.accounts.filter(function(a){return a.kind==='credit'}).map(function(a){return opt('card:'+a.id,a.name)}).join('')+'</optgroup><optgroup label="Move to account">'+S.accounts.filter(function(a){return a.kind!=='credit'}).map(function(a){return opt('xfer:'+a.id,a.name)}).join('')+'</optgroup>';
  return '<div class="panel"><h2>Auto-allocation</h2><p class="empty">Set how each earning is split. When you add an earning, these lines are created for you, and you can edit or skip any of them that day.</p>'+ec.map(function(c){var L=S.plans[c.id]||[];return '<p style="margin:12px 0 2px"><b>'+esc(c.name)+'</b></p>'+(L.length?L.map(function(l,i){return '<div class="row"><div class="main">'+esc(lineName(l))+'<span>'+(l.mode==='pct'?l.value+'% of the earning':money.format(l.value)+' fixed')+'</span></div><button class="x" data-pl="'+c.id+':'+i+'" aria-label="Remove line">✕</button></div>'}).join(''):'<div class="empty">No lines yet.</div>')}).join('')+'<div class="form" style="margin-top:14px"><label>Earning<select id="p-cat">'+ec.map(function(c){return opt(c.id,c.name)}).join('')+'</select></label><label>Allocate to<select id="p-tgt">'+tgt+'</select></label><label>Amount type<select id="p-mode"><option value="fixed">Fixed amount</option><option value="pct">Percent</option></select></label><label>Value<input id="p-val" type="number" min="0" step="0.01"></label><button class="primary" data-addplan="1">Add line</button></div></div>';
 }
-document.addEventListener('input',function(e){if(e.target.id==='f-amt')renderAlloc();else if(e.target.classList.contains('al-amt'))updLeft()});
+document.addEventListener('input',function(e){if(e.target.id==='f-amt')renderAlloc();else if(e.target.classList.contains('al-amt'))updLeft();else calcInput(e.target)});
 function renderEntry(){
  var cats=S.cats.filter(function(c){return c.type===form.type});
  var pay=form.type==='payment';
@@ -144,7 +191,7 @@ function renderView(){
   var tot=Math.max(spent,earned,1);
   var byCat={};ex.forEach(function(t){byCat[t.catId]=(byCat[t.catId]||0)+t.amount});
   var rows=Object.keys(byCat).sort(function(a,b){return byCat[b]-byCat[a]});
-  h='<div class="stats"><div class="stat"><small>Earned</small><span class="num in">'+money.format(earned)+'</span></div><div class="stat"><small>Spent</small><span class="num out">'+money.format(spent)+'</span></div><div class="stat"><small>Left this month</small><span class="num">'+money.format(earned-spent)+'</span></div><div class="stat"><small>Spent on credit cards</small><span class="num card">'+money.format(onCard)+'</span></div></div>'+
+  h=dueBanner()+'<div class="stats"><div class="stat"><small>Earned</small><span class="num in">'+money.format(earned)+'</span></div><div class="stat"><small>Spent</small><span class="num out">'+money.format(spent)+'</span></div><div class="stat"><small>Left this month</small><span class="num">'+money.format(earned-spent)+'</span></div><div class="stat"><small>Spent on credit cards</small><span class="num card">'+money.format(onCard)+'</span></div></div>'+
   '<div class="panel"><h2>Where the month stands</h2><div class="split" aria-hidden="true"><i style="width:'+(earned/tot*100)+'%;background:var(--in)"></i></div><div class="split" aria-hidden="true"><i style="width:'+(spent/tot*100)+'%;background:var(--out)"></i></div><div class="legend"><span><b style="background:var(--in)"></b>Earned</span><span><b style="background:var(--out)"></b>Spent</span></div></div>'+
   '<div class="panel"><h2>Spending by category</h2>'+(rows.length?rows.map(function(id){return '<div class="bar"><span>'+esc(cat(id))+'</span><div><i style="width:'+(byCat[id]/rows.map(function(r){return byCat[r]})[0]*100)+'%"></i></div><b>'+money.format(byCat[id])+'</b></div>'}).join(''):'<div class="empty">No expenses this month.</div>')+'</div>'+
   '<div class="panel"><h2>Recent</h2>'+list(m).split('</div></div>').slice(0,1).join('')+'</div>';
@@ -158,7 +205,7 @@ function renderView(){
    var owed=sum(all.filter(function(t){return t.type==='expense'}))-sum(all.filter(function(t){return t.type==='payment'}));
    return '<div class="stat" style="margin-bottom:10px"><small>'+esc(a.name)+' balance owed</small><span class="num card">'+money.format(owed)+'</span></div>';
   }).join('')+'<div class="panel"><h2>This month</h2>'+list(m.filter(function(t){return cardIds.indexOf(t.accountId)>-1}))+'</div>';
- }else if(tab==='earnings'){
+ }else if(tab==='inst'){h=instView()}else if(tab==='earnings'){
   h='<div class="panel"><h2>Earnings · '+money.format(sum(ea))+'</h2>'+list(ea)+'</div>';
  }else if(tab==='other'){
   h=S.accounts.filter(function(a){return a.kind==='other'}).map(function(a){
@@ -172,7 +219,7 @@ function renderView(){
   h='<div class="panel"><h2>Expense categories</h2><div class="chips">'+S.cats.filter(function(c){return c.type==='expense'}).map(function(c){return chip('cat',c.id,c.name)}).join('')+'</div><div class="add"><input id="m-ecat" placeholder="New expense category"><button class="primary" data-add="ecat">Add</button></div></div>'+
   '<div class="panel"><h2>Earning categories</h2><div class="chips">'+S.cats.filter(function(c){return c.type==='earning'}).map(function(c){return chip('cat',c.id,c.name)}).join('')+'</div><div class="add"><input id="m-icat" placeholder="New earning category"><button class="primary" data-add="icat">Add</button></div></div>'+
   '<div class="panel"><h2>Accounts and cards</h2>'+Object.keys(kinds).map(function(k){return '<p style="margin:8px 0 4px;color:var(--mute)">'+kinds[k]+'</p><div class="chips">'+S.accounts.filter(function(a){return a.kind===k}).map(function(a){return chip('acc',a.id,a.name)}).join('')+'</div>'}).join('')+'<div class="add"><input id="m-acc" placeholder="New account name"><select id="m-kind"><option value="cash">Cash / bank</option><option value="credit">Credit card</option><option value="other">Other card</option></select><button class="primary" data-add="acc">Add</button></div></div>'+
-  planPanel()+'<div class="panel"><h2>Data</h2><p class="empty">Everything is saved on this device only. Copy a backup now and then.</p><div class="add"><button data-bk="copy">Copy backup</button></div><div class="add"><input id="bk-in" placeholder="Paste a backup here"><button data-bk="restore">Restore</button></div><p class="empty" id="bk-msg"></p><button data-reset="1" id="reset">Erase all data</button></div>';
+  planPanel()+reminderPanel()+'<div class="panel"><h2>Data</h2><p class="empty">Everything is saved on this device only. Copy a backup now and then.</p><div class="add"><button data-bk="copy">Copy backup</button></div><div class="add"><input id="bk-in" placeholder="Paste a backup here"><button data-bk="restore">Restore</button></div><p class="empty" id="bk-msg"></p><button data-reset="1" id="reset">Erase all data</button></div>';
  }
  $('view').innerHTML=h;
 }
@@ -195,13 +242,20 @@ document.addEventListener('click',function(e){
  if(b.dataset.addplan){var tg=$('p-tgt').value.split(':'),pv=parseFloat($('p-val').value),pc=$('p-cat').value;if(!(pv>0)||!pc||!tg[1])return;(S.plans[pc]=S.plans[pc]||[]).push({kind:tg[0],target:tg[1],mode:$('p-mode').value,value:pv});save();render();return}
  if(b.dataset.pl){var q=b.dataset.pl.split(':');S.plans[q[0]].splice(+q[1],1);save();render();return}
  if(b.dataset.bk==='copy'){var js=JSON.stringify(S),bi=$('bk-in'),ms=$('bk-msg');bi.value=js;bi.select();try{navigator.clipboard.writeText(js).then(function(){ms.textContent='Backup copied. Paste it somewhere safe.'},function(){ms.textContent='Select the text in the box and copy it.'})}catch(x){ms.textContent='Select the text in the box and copy it.'}return}
- if(b.dataset.bk==='restore'){try{var d=JSON.parse($('bk-in').value);if(!d||!d.accounts||!d.cats||!d.tx)throw 0;S=d;if(!S.plans)S.plans={};save();render()}catch(x){$('bk-msg').textContent='That doesn’t look like a backup. Paste the full text and try again.'}return}
+ if(b.dataset.bk==='restore'){try{var d=JSON.parse($('bk-in').value);if(!d||!d.accounts||!d.cats||!d.tx)throw 0;S=d;if(!S.plans)S.plans={};if(!S.inst)S.inst=[];save();render()}catch(x){$('bk-msg').textContent='That doesn’t look like a backup. Paste the full text and try again.'}return}
+ if(b.dataset.pick){calc.term=+b.dataset.pick;renderView();var ds=$('i-desc');if(ds)ds.scrollIntoView({block:'center'});return}
+ if(b.dataset.startplan){var P=parseFloat(calc.amount),pl=plan(calc.term),dy=parseInt($('i-day').value,10),st=$('i-start').value,ie=$('i-err');if(!(dy>=1&&dy<=31)){ie.textContent='Enter the due day, from 1 to 31.';return}if(!st){ie.textContent='Pick the first due month.';return}S.inst.push({id:uid(),desc:$('i-desc').value.trim(),cardId:$('i-card').value,payFromId:$('i-from').value,amount:P,monthly:Math.round(pl.m*100)/100,n:calc.term,paid:0,dueDay:dy,start:st});calc.term=null;save();renderView();return}
+ if(b.dataset.ipaid){var ip=S.inst.find(function(p){return p.id===b.dataset.ipaid});if(!ip||ip.paid>=ip.n)return;ip.paid++;var ec=S.cats.find(function(c){return c.type==='expense'&&c.name==='Installments'});if(!ec){ec={id:uid(),name:'Installments',type:'expense'};S.cats.push(ec)}S.tx.push({id:uid(),type:'expense',amount:ip.monthly,date:today(),note:(ip.desc||'Installment')+' '+ip.paid+'/'+ip.n,catId:ec.id,accountId:ip.payFromId});save();render();return}
+ if(b.dataset.irm){if(b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='Remove?';return}S.inst=S.inst.filter(function(p){return p.id!==b.dataset.irm});save();renderView();return}
+ if(b.dataset.remind){var LN=nativeLN(),rm=$('rm-msg');if(!LN){rm.textContent='Phone reminders work in the Android app. In the browser, Overview shows what is due soon.';return}LN.requestPermissions().then(function(r){if(r.display==='granted'){S.remind=true;save();rm.textContent='Reminders are on. You will be notified 2 days before each due date.'}else rm.textContent='Notifications are blocked. Allow them in Android Settings > Apps > My Budget.'});return}
  if(b.id==='f-save')saveTx();
 });
 document.addEventListener('change',function(e){
  if(e.target.id==='f-type'){form.type=e.target.value;renderEntry()}
  if(e.target.id==='f-cat'){$('f-newcat-l').classList.toggle('hide',e.target.value!=='__new');renderAlloc()}
  if(e.target.classList.contains('al-on'))updLeft();
+ if(e.target.id==='c-mode'){calc.mode=e.target.value;$('c-rate-l').classList.toggle('hide',calc.mode==='zero');refreshCalc()}
+ if(e.target.classList.contains('due-in')){var da=acc(e.target.dataset.acc),dv=parseInt(e.target.value,10);da.dueDay=(dv>=1&&dv<=31)?dv:undefined;save()}
  if(e.target.id==='f-acc'){var n=e.target.value==='__new';$('f-newacc-l').classList.toggle('hide',!n);$('f-newkind-l').classList.toggle('hide',!n)}
 });
 $('month').addEventListener('change',function(e){month=e.target.value||month;renderView()});
@@ -224,7 +278,7 @@ function saveTx(){
  save();
  month=date.slice(0,7);$('month').value=month;render();
 }
-$('month').value=month;render();
+$('month').value=month;render();syncReminders();
 </script>
 </body>
 </html>
