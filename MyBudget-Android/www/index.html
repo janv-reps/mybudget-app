@@ -76,10 +76,10 @@ function today(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()
 function defaults(){return {
  accounts:[{id:'a1',name:'Cash',kind:'cash'},{id:'a2',name:'Bank account',kind:'cash'},{id:'a3',name:'Credit card',kind:'credit'},{id:'a4',name:'E-wallet',kind:'other'}],
  cats:['Food','Transport','Bills','Rent','Shopping','Health','Other'].map(function(n,i){return {id:'e'+i,name:n,type:'expense'}}).concat(['Salary','Side income','Other income'].map(function(n,i){return {id:'i'+i,name:n,type:'earning'}})),
- tx:[]}}
+ tx:[],plans:{}}}
 var S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){S=null}
-if(!S||!S.tx)S=defaults();
+if(!S||!S.tx)S=defaults();if(!S.plans)S.plans={};
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
 var tab='overview', month=today().slice(0,7), form={type:'expense'};
 function acc(id){return S.accounts.find(function(a){return a.id===id})||{name:'?',kind:'cash'}}
@@ -89,6 +89,23 @@ function sum(a){return a.reduce(function(s,t){return s+t.amount},0)}
 
 function renderNav(){$('nav').innerHTML=TABS.map(function(t){return '<button data-tab="'+t[0]+'" aria-current="'+(tab===t[0])+'">'+t[1]+'</button>'}).join('')}
 
+function planLines(){var c=$('f-cat');return (c&&S.plans[c.value])||[]}
+function lineName(l){return l.kind==='cat'?cat(l.target):l.kind==='card'?'Pay '+acc(l.target).name:'Move to '+acc(l.target).name}
+function updLeft(){var el=$('al-left');if(!el)return;var amt=parseFloat($('f-amt').value)||0,used=0;document.querySelectorAll('.al-on').forEach(function(cb){if(cb.checked)used+=parseFloat(document.querySelector('.al-amt[data-i="'+cb.dataset.i+'"]').value)||0});var left=amt-used;el.textContent=money.format(left);el.className='amt '+(left<0?'out':'in')}
+function renderAlloc(){
+ var el=$('alloc');if(!el)return;
+ var L=planLines(),amt=parseFloat($('f-amt').value)||0;
+ if(!L.length){el.innerHTML='<p class="empty">No auto-allocation set for this earning. Add one in Manage to split it automatically.</p>';return}
+ el.innerHTML='<h2 style="margin-top:14px">Auto-allocate</h2>'+L.map(function(l,i){var v=l.mode==='pct'?Math.round(amt*l.value)/100:l.value;return '<div class="row"><input type="checkbox" class="al-on" data-i="'+i+'" checked aria-label="Include"><div class="main"><b>'+esc(lineName(l))+'</b><span>'+(l.mode==='pct'?l.value+'% of the earning':'Fixed amount')+'</span></div><input class="al-amt" data-i="'+i+'" type="number" min="0" step="0.01" value="'+v+'" style="width:110px"></div>'}).join('')+'<div class="row"><div class="main"><b>Left over</b></div><b class="amt" id="al-left"></b></div>';
+ updLeft();
+}
+function planPanel(){
+ var ec=S.cats.filter(function(c){return c.type==='earning'});
+ var opt=function(v,n){return '<option value="'+v+'">'+esc(n)+'</option>'};
+ var tgt='<optgroup label="Expense category">'+S.cats.filter(function(c){return c.type==='expense'}).map(function(c){return opt('cat:'+c.id,c.name)}).join('')+'</optgroup><optgroup label="Pay credit card">'+S.accounts.filter(function(a){return a.kind==='credit'}).map(function(a){return opt('card:'+a.id,a.name)}).join('')+'</optgroup><optgroup label="Move to account">'+S.accounts.filter(function(a){return a.kind!=='credit'}).map(function(a){return opt('xfer:'+a.id,a.name)}).join('')+'</optgroup>';
+ return '<div class="panel"><h2>Auto-allocation</h2><p class="empty">Set how each earning is split. When you add an earning, these lines are created for you, and you can edit or skip any of them that day.</p>'+ec.map(function(c){var L=S.plans[c.id]||[];return '<p style="margin:12px 0 2px"><b>'+esc(c.name)+'</b></p>'+(L.length?L.map(function(l,i){return '<div class="row"><div class="main">'+esc(lineName(l))+'<span>'+(l.mode==='pct'?l.value+'% of the earning':money.format(l.value)+' fixed')+'</span></div><button class="x" data-pl="'+c.id+':'+i+'" aria-label="Remove line">✕</button></div>'}).join(''):'<div class="empty">No lines yet.</div>')}).join('')+'<div class="form" style="margin-top:14px"><label>Earning<select id="p-cat">'+ec.map(function(c){return opt(c.id,c.name)}).join('')+'</select></label><label>Allocate to<select id="p-tgt">'+tgt+'</select></label><label>Amount type<select id="p-mode"><option value="fixed">Fixed amount</option><option value="pct">Percent</option></select></label><label>Value<input id="p-val" type="number" min="0" step="0.01"></label><button class="primary" data-addplan="1">Add line</button></div></div>';
+}
+document.addEventListener('input',function(e){if(e.target.id==='f-amt')renderAlloc();else if(e.target.classList.contains('al-amt'))updLeft()});
 function renderEntry(){
  var cats=S.cats.filter(function(c){return c.type===form.type});
  var pay=form.type==='payment';
@@ -102,14 +119,15 @@ function renderEntry(){
  '<label class="hide" id="f-newacc-l">New account name<input id="f-newacc" placeholder="e.g. Maya"></label>'+
  '<label class="hide" id="f-newkind-l">Account type<select id="f-newkind"><option value="cash">Cash / bank</option><option value="credit">Credit card</option><option value="other">Other card</option></select></label>'+
  '<label>Note<input id="f-note" placeholder="Optional"></label>'+
- '<button class="primary" id="f-save">Save</button></div><div class="empty" id="f-err" role="alert"></div>';
+ '<button class="primary" id="f-save">Save</button></div><div id="alloc"></div><div class="empty" id="f-err" role="alert"></div>';
  if(pay&&!accs.length)$('f-err').textContent='Add a credit card in Manage first.';
+ if(form.type==='earning')renderAlloc();
 }
 
 function txRow(t,showAcc){
- var a=acc(t.accountId),sign=t.type==='earning'?'+':t.type==='payment'?'':'−';
- var cls=t.type==='earning'?'in':t.type==='payment'?'card':'out';
- return '<div class="row"><div class="main"><b>'+esc(cat(t.catId))+'</b><span>'+t.date+' · '+esc(a.name)+(t.note?' · '+esc(t.note):'')+'</span></div><div class="amt '+cls+'">'+sign+money.format(t.amount)+'</div><button class="x" data-del="'+t.id+'" aria-label="Delete transaction">✕</button></div>';
+ var a=acc(t.accountId),sign=t.type==='earning'?'+':(t.type==='payment'||t.type==='transfer')?'':'−';
+ var cls=t.type==='earning'?'in':t.type==='transfer'?'other':t.type==='payment'?'card':'out';
+ return '<div class="row"><div class="main"><b>'+esc(t.type==='transfer'?'Transfer':cat(t.catId))+'</b><span>'+t.date+' · '+esc(a.name)+(t.toId?' → '+esc(acc(t.toId).name):'')+(t.note?' · '+esc(t.note):'')+'</span></div><div class="amt '+cls+'">'+sign+money.format(t.amount)+'</div><button class="x" data-del="'+t.id+'" aria-label="Delete transaction">✕</button></div>';
 }
 function list(arr){
  arr=arr.slice().sort(function(a,b){return b.date.localeCompare(a.date)});
@@ -145,16 +163,16 @@ function renderView(){
  }else if(tab==='other'){
   h=S.accounts.filter(function(a){return a.kind==='other'}).map(function(a){
    var all=S.tx.filter(function(t){return t.accountId===a.id});
-   var bal=sum(all.filter(function(t){return t.type==='earning'}))-sum(all.filter(function(t){return t.type==='expense'}));
+   var bal=sum(all.filter(function(t){return t.type==='earning'}))-sum(all.filter(function(t){return t.type==='expense'}));bal+=sum(S.tx.filter(function(t){return t.type==='transfer'&&t.toId===a.id}))-sum(all.filter(function(t){return t.type==='transfer'}));
    return '<div class="stat" style="margin-bottom:10px"><small>'+esc(a.name)+' balance</small><span class="num other">'+money.format(bal)+'</span></div>';
-  }).join('')+'<div class="panel"><h2>This month</h2>'+list(m.filter(function(t){return otherIds.indexOf(t.accountId)>-1}))+'</div>';
+  }).join('')+'<div class="panel"><h2>This month</h2>'+list(m.filter(function(t){return otherIds.indexOf(t.accountId)>-1||otherIds.indexOf(t.toId)>-1}))+'</div>';
  }else{
   var chip=function(kind,id,n){return '<span class="chip">'+esc(n)+'<button class="x" data-rm="'+kind+':'+id+'" aria-label="Remove '+esc(n)+'">✕</button></span>'};
   var kinds={cash:'Cash / bank',credit:'Credit cards',other:'Other cards'};
   h='<div class="panel"><h2>Expense categories</h2><div class="chips">'+S.cats.filter(function(c){return c.type==='expense'}).map(function(c){return chip('cat',c.id,c.name)}).join('')+'</div><div class="add"><input id="m-ecat" placeholder="New expense category"><button class="primary" data-add="ecat">Add</button></div></div>'+
   '<div class="panel"><h2>Earning categories</h2><div class="chips">'+S.cats.filter(function(c){return c.type==='earning'}).map(function(c){return chip('cat',c.id,c.name)}).join('')+'</div><div class="add"><input id="m-icat" placeholder="New earning category"><button class="primary" data-add="icat">Add</button></div></div>'+
   '<div class="panel"><h2>Accounts and cards</h2>'+Object.keys(kinds).map(function(k){return '<p style="margin:8px 0 4px;color:var(--mute)">'+kinds[k]+'</p><div class="chips">'+S.accounts.filter(function(a){return a.kind===k}).map(function(a){return chip('acc',a.id,a.name)}).join('')+'</div>'}).join('')+'<div class="add"><input id="m-acc" placeholder="New account name"><select id="m-kind"><option value="cash">Cash / bank</option><option value="credit">Credit card</option><option value="other">Other card</option></select><button class="primary" data-add="acc">Add</button></div></div>'+
-  '<div class="panel"><h2>Data</h2><p class="empty">Everything is saved in this browser only.</p><button data-reset="1" id="reset">Erase all data</button></div>';
+  planPanel()+'<div class="panel"><h2>Data</h2><p class="empty">Everything is saved on this device only. Copy a backup now and then.</p><div class="add"><button data-bk="copy">Copy backup</button></div><div class="add"><input id="bk-in" placeholder="Paste a backup here"><button data-bk="restore">Restore</button></div><p class="empty" id="bk-msg"></p><button data-reset="1" id="reset">Erase all data</button></div>';
  }
  $('view').innerHTML=h;
 }
@@ -174,11 +192,16 @@ document.addEventListener('click',function(e){
   if(k==='acc')S.accounts.push({id:uid(),name:v,kind:$('m-kind').value});else S.cats.push({id:uid(),name:v,type:k==='ecat'?'expense':'earning'});
   save();render();return}
  if(b.dataset.reset){if(b.dataset.reset==='1'){b.dataset.reset='2';b.textContent='Tap again to erase everything';return}S=defaults();save();render();return}
+ if(b.dataset.addplan){var tg=$('p-tgt').value.split(':'),pv=parseFloat($('p-val').value),pc=$('p-cat').value;if(!(pv>0)||!pc||!tg[1])return;(S.plans[pc]=S.plans[pc]||[]).push({kind:tg[0],target:tg[1],mode:$('p-mode').value,value:pv});save();render();return}
+ if(b.dataset.pl){var q=b.dataset.pl.split(':');S.plans[q[0]].splice(+q[1],1);save();render();return}
+ if(b.dataset.bk==='copy'){var js=JSON.stringify(S),bi=$('bk-in'),ms=$('bk-msg');bi.value=js;bi.select();try{navigator.clipboard.writeText(js).then(function(){ms.textContent='Backup copied. Paste it somewhere safe.'},function(){ms.textContent='Select the text in the box and copy it.'})}catch(x){ms.textContent='Select the text in the box and copy it.'}return}
+ if(b.dataset.bk==='restore'){try{var d=JSON.parse($('bk-in').value);if(!d||!d.accounts||!d.cats||!d.tx)throw 0;S=d;if(!S.plans)S.plans={};save();render()}catch(x){$('bk-msg').textContent='That doesn’t look like a backup. Paste the full text and try again.'}return}
  if(b.id==='f-save')saveTx();
 });
 document.addEventListener('change',function(e){
  if(e.target.id==='f-type'){form.type=e.target.value;renderEntry()}
- if(e.target.id==='f-cat')$('f-newcat-l').classList.toggle('hide',e.target.value!=='__new');
+ if(e.target.id==='f-cat'){$('f-newcat-l').classList.toggle('hide',e.target.value!=='__new');renderAlloc()}
+ if(e.target.classList.contains('al-on'))updLeft();
  if(e.target.id==='f-acc'){var n=e.target.value==='__new';$('f-newacc-l').classList.toggle('hide',!n);$('f-newkind-l').classList.toggle('hide',!n)}
 });
 $('month').addEventListener('change',function(e){month=e.target.value||month;renderView()});
@@ -196,7 +219,9 @@ function saveTx(){
  var a=$('f-acc').value;
  if(a==='__new'){var an=$('f-newacc').value.trim();if(!an){err.textContent='Name the new account.';return}a=uid();S.accounts.push({id:a,name:an,kind:$('f-newkind').value})}
  if(!a){err.textContent='Choose an account.';return}
- t.accountId=a;S.tx.push(t);save();
+ t.accountId=a;S.tx.push(t);
+ if(form.type==='earning')document.querySelectorAll('.al-on').forEach(function(cb){if(!cb.checked)return;var i=+cb.dataset.i,l=planLines()[i],v=parseFloat(document.querySelector('.al-amt[data-i="'+i+'"]').value);if(!l||!(v>0))return;var n={id:uid(),amount:v,date:date,note:'Auto-allocated',accountId:a};if(l.kind==='cat'){n.type='expense';n.catId=l.target}else if(l.kind==='card'){n.type='payment';n.accountId=l.target}else{n.type='transfer';n.toId=l.target}S.tx.push(n)});
+ save();
  month=date.slice(0,7);$('month').value=month;render();
 }
 $('month').value=month;render();
