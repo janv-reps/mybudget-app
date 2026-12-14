@@ -19,7 +19,10 @@ jobs:
           distribution: temurin
           java-version: 21
       - run: npm install
+      - run: npm install @capacitor/local-notifications@^7.0.0
       - run: npx cap add android
+      - run: |
+          sed -i 's|<application|<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <application|' android/app/src/main/AndroidManifest.xml
       - run: npx cap sync android
       - run: mkdir -p ~/.android && cp debug.keystore ~/.android/debug.keystore
       - run: ./gradlew assembleDebug
