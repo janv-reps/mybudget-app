@@ -54,9 +54,19 @@ nav button[aria-current="true"]{background:var(--ink);color:var(--bg);border-col
 .add{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .add input{flex:1;min-width:140px}
 .hide{display:none}
+#auth{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:calc(16px + env(safe-area-inset-top,0px)) 16px calc(16px + env(safe-area-inset-bottom,0px));overflow:auto}
+#auth[hidden]{display:none}
+body.locked .wrap{display:none}
+.authbox{width:100%;max-width:380px}
+.authbox .form{grid-template-columns:1fr}
+.authbox button{width:100%;margin-top:8px}
+.link{background:none;border:0;color:var(--accent);text-decoration:underline;padding:6px 0}
+.ver{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
+.pin{letter-spacing:.4em;text-align:center;font-size:20px}
 </style>
 </head>
 <body>
+<div id="auth" role="dialog" aria-modal="true" aria-label="Sign in" hidden></div>
 <div class="wrap">
 <header>
   <h1>My Budget</h1>
@@ -77,10 +87,9 @@ function defaults(){return {
  accounts:[{id:'a1',name:'Cash',kind:'cash'},{id:'a2',name:'Bank account',kind:'cash'},{id:'a3',name:'Credit card',kind:'credit'},{id:'a4',name:'E-wallet',kind:'other'}],
  cats:['Food','Transport','Bills','Rent','Shopping','Health','Other'].map(function(n,i){return {id:'e'+i,name:n,type:'expense'}}).concat(['Salary','Side income','Other income'].map(function(n,i){return {id:'i'+i,name:n,type:'earning'}})),
  tx:[],plans:{},inst:[]}}
-var S;
-try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){S=null}
-if(!S||!S.tx)S=defaults();if(!S.plans)S.plans={};if(!S.inst)S.inst=[];
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}syncReminders()}
+var S=defaults(),UKEY=KEY;
+function loadUser(phone){UKEY=KEY+':'+phone;try{S=JSON.parse(localStorage.getItem(UKEY))}catch(e){S=null}if(!S||!S.tx)S=defaults();if(!S.plans)S.plans={};if(!S.inst)S.inst=[]}
+function save(){try{localStorage.setItem(UKEY,JSON.stringify(S))}catch(e){}syncReminders()}
 var tab='overview', month=today().slice(0,7), form={type:'expense'};
 function acc(id){return S.accounts.find(function(a){return a.id===id})||{name:'?',kind:'cash'}}
 function cat(id){var c=S.cats.find(function(c){return c.id===id});return c?c.name:'Card payment'}
@@ -146,6 +155,70 @@ function syncReminders(){
   upcoming(false).forEach(function(it){var at=new Date(it.date.getFullYear(),it.date.getMonth(),it.date.getDate()-2,9,0,0);if(at<=now)return;list.push({id:id++,title:it.title,body:'Due '+fmtD(it.date)+' · '+it.body,schedule:{at:at,allowWhileIdle:true}})});
   return list.length?LN.schedule({notifications:list}):0
  }).catch(function(){}).then(function(){syncing=false;if(again){again=false;syncReminders()}})}
+var APP_VERSION='__APP_VERSION__',AKEY='budget-auth-v1',cur=null,hiddenAt=0;
+function ver(){return APP_VERSION.indexOf('__')===0?'dev':APP_VERSION}
+function authLoad(){try{var a=JSON.parse(localStorage.getItem(AKEY));if(a&&a.users)return a}catch(e){}return {users:[],last:'',fails:0,until:0}}
+function authSave(a){try{localStorage.setItem(AKEY,JSON.stringify(a))}catch(e){}}
+function authUser(a,ph){return a.users.find(function(x){return x.phone===ph})}
+function authEl(){return $('auth')}
+function normPhone(s){s=String(s).replace(/[\s\-().]/g,'');if(/^0\d{10}$/.test(s))return '+63'+s.slice(1);if(/^63\d{10}$/.test(s))return '+'+s;return /^\+\d{8,15}$/.test(s)?s:''}
+function toHex(u){return Array.prototype.map.call(u,function(x){return ('0'+x.toString(16)).slice(-2)}).join('')}
+function hashPin(pin,salt){var enc=new TextEncoder();return crypto.subtle.importKey('raw',enc.encode(pin),'PBKDF2',false,['deriveBits']).then(function(k){return crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},k,256)}).then(function(b){return toHex(new Uint8Array(b))})}
+function rndHex(){var u=new Uint8Array(16);crypto.getRandomValues(u);return toHex(u)}
+function bioPlugin(){return window.Capacitor&&typeof Capacitor.isNativePlatform==='function'&&Capacitor.isNativePlatform()&&Capacitor.Plugins&&Capacitor.Plugins.NativeBiometric}
+function bioOK(){var B=bioPlugin();if(!B)return Promise.resolve(false);return B.isAvailable().then(function(r){return !!(r&&r.isAvailable)},function(){return false})}
+function showAuth(mode,autoBio){
+ document.body.classList.add('locked');cur=null;authEl().hidden=false;
+ var a=authLoad();
+ if(mode==='register'||!a.users.length)regView(a);else loginView(a,autoBio);
+ window.scrollTo(0,0)}
+function regView(a){
+ authEl().innerHTML='<div class="authbox"><h1>Create account</h1><p class="empty">Your phone number is your account name on this device.</p><div class="form"><label>Name<input id="r-name" autocomplete="name"></label><label>Phone number<input id="r-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="09XX XXX XXXX or +63…"></label><label>Passcode (6 digits)<input id="r-pin" type="password" inputmode="numeric" maxlength="6" class="pin" autocomplete="new-password"></label><label>Confirm passcode<input id="r-pin2" type="password" inputmode="numeric" maxlength="6" class="pin" autocomplete="new-password"></label></div><label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="r-bio" checked> Unlock with fingerprint when available</label><button class="primary" data-auth="register">Create account</button>'+(a.users.length?'<button class="link" data-auth="login">I already have an account</button>':'')+'<div class="empty" id="a-msg" role="alert"></div><p class="ver">Version '+esc(ver())+'</p></div>'}
+function loginView(a,autoBio){
+ var u=authUser(a,a.last)||a.users[0];
+ authEl().innerHTML='<div class="authbox"><h1>My Budget</h1><div class="form"><label>Account<select id="a-user">'+a.users.map(function(x){return '<option value="'+esc(x.phone)+'"'+(x.phone===u.phone?' selected':'')+'>'+esc((x.name?x.name+' · ':'')+x.phone)+'</option>'}).join('')+'</select></label><label>Passcode<input id="a-pin" type="password" inputmode="numeric" maxlength="6" class="pin" autocomplete="off"></label></div><button class="primary" data-auth="login-go">Unlock</button><button data-auth="bio" id="a-bio" class="hide">Use fingerprint</button><button class="link" data-auth="reg">Create an account</button><button class="link" data-auth="forgot">Forgot passcode?</button><div class="empty" id="a-msg" role="alert"></div><p class="ver">Version '+esc(ver())+'</p></div>';
+ bioOK().then(function(ok){var b=$('a-bio');if(!b||!ok)return;b.classList.remove('hide');if(autoBio&&u.bio)doBio()})}
+function enter(ph){var a=authLoad();a.last=ph;authSave(a);loadUser(ph);cur=ph;tab='overview';authEl().innerHTML='';authEl().hidden=true;document.body.classList.remove('locked');$('month').value=month;render();syncReminders()}
+function doRegister(){
+ var a=authLoad(),m=$('a-msg'),nm=$('r-name').value.trim(),ph=normPhone($('r-phone').value),p1=$('r-pin').value,p2=$('r-pin2').value,wb=$('r-bio').checked;
+ if(!ph){m.textContent='Enter a valid phone number, like 09171234567 or +639171234567.';return}
+ if(authUser(a,ph)){m.textContent='That number already has an account. Choose I already have an account.';return}
+ if(!/^\d{6}$/.test(p1)){m.textContent='The passcode must be exactly 6 digits.';return}
+ if(p1!==p2){m.textContent='The two passcodes don’t match.';return}
+ var salt=rndHex();
+ Promise.all([hashPin(p1,salt),bioOK()]).then(function(r){
+  if(!a.users.length){try{var old=localStorage.getItem(KEY);if(old&&!localStorage.getItem(KEY+':'+ph))localStorage.setItem(KEY+':'+ph,old)}catch(e){}}
+  a.users.push({phone:ph,name:nm,salt:salt,hash:r[0],bio:wb&&r[1]});a.last=ph;authSave(a);enter(ph)
+ }).catch(function(){m.textContent='This device can’t create a passcode here. Try the Android app.'})}
+function doLogin(){
+ var a=authLoad(),m=$('a-msg'),u=authUser(a,$('a-user').value),pin=$('a-pin').value;
+ if(!u)return;
+ var wait=Math.ceil(((a.until||0)-Date.now())/1000);
+ if(wait>0){m.textContent='Too many tries. Wait '+wait+' seconds.';$('a-pin').value='';return}
+ if(!/^\d{6}$/.test(pin)){m.textContent='Enter your 6-digit passcode.';return}
+ hashPin(pin,u.salt).then(function(h){
+  if(h===u.hash){a.fails=0;a.until=0;authSave(a);enter(u.phone);return}
+  a.fails=(a.fails||0)+1;$('a-pin').value='';
+  if(a.fails>=5){a.until=Date.now()+30000*Math.pow(2,Math.min(a.fails-5,4));m.textContent='Too many tries. Wait a bit and try again.'}else m.textContent='Wrong passcode. '+(5-a.fails)+' tries left.';
+  authSave(a)
+ }).catch(function(){m.textContent='This device can’t check passcodes here.'})}
+function doBio(){
+ var a=authLoad(),m=$('a-msg'),u=authUser(a,$('a-user').value),B=bioPlugin();if(!u||!B)return;
+ if(!u.bio){m.textContent='Fingerprint isn’t turned on for this account.';return}
+ B.verifyIdentity({reason:'Unlock My Budget',title:'My Budget',subtitle:'Confirm it’s you',useFallback:false,maxAttempts:3}).then(function(){enter(u.phone)},function(){m.textContent='Fingerprint not recognised. Use your passcode.'})}
+function doForgot(b){
+ var a=authLoad(),m=$('a-msg'),u=authUser(a,$('a-user').value);if(!u)return;
+ if(b.dataset.sure!=='1'){b.dataset.sure='1';m.textContent='Without a text-message service the app can’t verify you, so a passcode can’t be reset. Tap again to erase this account and its data, then register again.';b.textContent='Tap again to erase';return}
+ a.users=a.users.filter(function(x){return x.phone!==u.phone});if(a.last===u.phone)a.last=a.users[0]?a.users[0].phone:'';authSave(a);try{localStorage.removeItem(KEY+':'+u.phone)}catch(e){}
+ showAuth('',false)}
+function accountPanel(){var a=authLoad(),u=authUser(a,cur);return '<div class="panel"><h2>Account</h2><p class="empty">'+(u?esc((u.name?u.name+' · ':'')+u.phone):'')+'</p><div class="add"><button data-lock="1">Lock now</button></div><p class="empty">App version '+esc(ver())+'</p></div>'}
+document.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;
+ if(b.dataset.lock){showAuth('login',false);return}
+ var k=b.dataset.auth;if(!k)return;
+ if(k==='register')doRegister();else if(k==='login-go')doLogin();else if(k==='bio')doBio();else if(k==='forgot')doForgot(b);else if(k==='reg')showAuth('register');else if(k==='login')showAuth('login')});
+document.addEventListener('input',function(e){var t=e.target;if(t.classList.contains('pin')){t.value=t.value.replace(/\D/g,'');if(t.id==='a-pin'&&t.value.length===6)doLogin()}});
+document.addEventListener('keydown',function(e){if(e.key!=='Enter'||authEl().hidden)return;if($('a-pin'))doLogin();else if($('r-pin2'))doRegister()});
+document.addEventListener('visibilitychange',function(){if(document.hidden)hiddenAt=Date.now();else if(cur&&hiddenAt&&Date.now()-hiddenAt>60000)showAuth('login',true)});
 function planPanel(){
  var ec=S.cats.filter(function(c){return c.type==='earning'});
  var opt=function(v,n){return '<option value="'+v+'">'+esc(n)+'</option>'};
@@ -219,7 +292,7 @@ function renderView(){
   h='<div class="panel"><h2>Expense categories</h2><div class="chips">'+S.cats.filter(function(c){return c.type==='expense'}).map(function(c){return chip('cat',c.id,c.name)}).join('')+'</div><div class="add"><input id="m-ecat" placeholder="New expense category"><button class="primary" data-add="ecat">Add</button></div></div>'+
   '<div class="panel"><h2>Earning categories</h2><div class="chips">'+S.cats.filter(function(c){return c.type==='earning'}).map(function(c){return chip('cat',c.id,c.name)}).join('')+'</div><div class="add"><input id="m-icat" placeholder="New earning category"><button class="primary" data-add="icat">Add</button></div></div>'+
   '<div class="panel"><h2>Accounts and cards</h2>'+Object.keys(kinds).map(function(k){return '<p style="margin:8px 0 4px;color:var(--mute)">'+kinds[k]+'</p><div class="chips">'+S.accounts.filter(function(a){return a.kind===k}).map(function(a){return chip('acc',a.id,a.name)}).join('')+'</div>'}).join('')+'<div class="add"><input id="m-acc" placeholder="New account name"><select id="m-kind"><option value="cash">Cash / bank</option><option value="credit">Credit card</option><option value="other">Other card</option></select><button class="primary" data-add="acc">Add</button></div></div>'+
-  planPanel()+reminderPanel()+'<div class="panel"><h2>Data</h2><p class="empty">Everything is saved on this device only. Copy a backup now and then.</p><div class="add"><button data-bk="copy">Copy backup</button></div><div class="add"><input id="bk-in" placeholder="Paste a backup here"><button data-bk="restore">Restore</button></div><p class="empty" id="bk-msg"></p><button data-reset="1" id="reset">Erase all data</button></div>';
+  planPanel()+reminderPanel()+accountPanel()+'<div class="panel"><h2>Data</h2><p class="empty">Everything is saved on this device only. Copy a backup now and then.</p><div class="add"><button data-bk="copy">Copy backup</button></div><div class="add"><input id="bk-in" placeholder="Paste a backup here"><button data-bk="restore">Restore</button></div><p class="empty" id="bk-msg"></p><button data-reset="1" id="reset">Erase all data</button></div>';
  }
  $('view').innerHTML=h;
 }
@@ -278,7 +351,7 @@ function saveTx(){
  save();
  month=date.slice(0,7);$('month').value=month;render();
 }
-$('month').value=month;render();syncReminders();
+$('month').value=month;showAuth('',true);
 </script>
 </body>
 </html>
